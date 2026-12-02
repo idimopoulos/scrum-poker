@@ -1,10 +1,11 @@
-version: '3.8'
-
 services:
   app:
     build: .
     ports:
-      - "5001:5000"
+      # Loopback only: the public entry is https://scrum.demo.future-spark.eu
+      # (host nginx -> Traefik -> here; websockets on /ws pass through). Published
+      # on 0.0.0.0 it was reachable over plain HTTP, bypassing TLS.
+      - "127.0.0.1:5001:5000"
     environment:
       - NODE_ENV=production
       - PORT=5000
