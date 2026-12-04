@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Share, Eye, ArrowRight, Vote as VoteIcon } from "lucide-react";
+import { Share, Eye, ArrowRight, DoorOpen, Vote as VoteIcon } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
 import {
@@ -28,7 +28,6 @@ import ParticipantsPanel from "@/components/participants-panel";
 import StatsPanel from "@/components/stats-panel";
 import ShareModal from "@/components/share-modal";
 import JoinModal from "@/components/join-modal";
-import AuthHeader from "@/components/auth-header";
 
 
 export default function Room() {
@@ -372,11 +371,10 @@ export default function Room() {
                   <span className="hidden sm:inline">Share Room</span>
                 </Button>
                 
-                <AuthHeader 
-                  mode="room"
-                  roomId={roomId}
-                  onLeave={handleLeaveRoom}
-                />
+                <Button variant="outline" size="sm" onClick={handleLeaveRoom} data-testid="button-leave-room">
+                  <DoorOpen className="h-4 w-4 sm:mr-2" />
+                  <span className="hidden sm:inline">Leave Room</span>
+                </Button>
               </div>
             </div>
           </div>

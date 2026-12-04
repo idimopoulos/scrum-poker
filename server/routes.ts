@@ -24,19 +24,6 @@ const DEFAULT_TIME_UNITS = {
 
 export async function registerRoutes(app: Express): Promise<Server> {
   
-  // Always return authenticated user (no auth required)
-  app.get('/api/auth/user', async (req: any, res) => {
-    const defaultUser = {
-      id: 'anonymous-user',
-      email: 'user@scrumpoker.app',
-      firstName: 'Anonymous',
-      lastName: 'User',
-      profileImageUrl: null,
-      createdAt: new Date(),
-      updatedAt: new Date()
-    };
-    res.json(defaultUser);
-  });
 
   // Create a new room
   app.post("/api/rooms", async (req, res) => {
@@ -52,8 +39,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         timeValues: req.body.timeValues || DEFAULT_TIME_UNITS[req.body.timeUnits as keyof typeof DEFAULT_TIME_UNITS] || DEFAULT_TIME_UNITS.hours,
         currentRound: 1,
         currentDescription: "",
-        isRevealed: false,
-        createdBy: 'anonymous-user'
+        isRevealed: false
       };
 
       const validatedRoom = insertRoomSchema.parse(roomData);

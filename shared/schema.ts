@@ -1,30 +1,7 @@
-import { pgTable, text, serial, integer, boolean, jsonb, timestamp, varchar, index } from "drizzle-orm/pg-core";
+// Drizzle table definitions are used for the types and zod schemas only: storage is in memory (server/storage.ts).
+import { pgTable, text, serial, integer, boolean, jsonb, timestamp } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
-
-// Session storage table.
-// (IMPORTANT) This table is mandatory for Replit Auth, don't drop it.
-export const sessions = pgTable(
-  "sessions",
-  {
-    sid: varchar("sid").primaryKey(),
-    sess: jsonb("sess").notNull(),
-    expire: timestamp("expire").notNull(),
-  },
-  (table) => [index("IDX_session_expire").on(table.expire)],
-);
-
-// User storage table.
-// (IMPORTANT) This table is mandatory for Replit Auth, don't drop it.
-export const users = pgTable("users", {
-  id: varchar("id").primaryKey().notNull(),
-  email: varchar("email").unique(),
-  firstName: varchar("first_name"),
-  lastName: varchar("last_name"),
-  profileImageUrl: varchar("profile_image_url"),
-  createdAt: timestamp("created_at").defaultNow(),
-  updatedAt: timestamp("updated_at").defaultNow(),
-});
 
 export const rooms = pgTable("rooms", {
   id: text("id").primaryKey(),
@@ -38,7 +15,6 @@ export const rooms = pgTable("rooms", {
   currentRound: integer("current_round").notNull().default(1),
   currentDescription: text("current_description").default(""),
   isRevealed: boolean("is_revealed").notNull().default(false),
-  createdBy: varchar("created_by"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -83,8 +59,6 @@ export const votingHistory = pgTable("voting_history", {
 
 export const insertRoomSchema = createInsertSchema(rooms).omit({
   createdAt: true,
-}).extend({
-  createdBy: z.string().optional(),
 });
 
 export const insertParticipantSchema = createInsertSchema(participants).omit({
@@ -103,8 +77,6 @@ export const insertVotingHistorySchema = createInsertSchema(votingHistory).omit(
   completedAt: true,
 });
 
-export type User = typeof users.$inferSelect;
-export type UpsertUser = typeof users.$inferInsert;
 export type Room = typeof rooms.$inferSelect;
 export type InsertRoom = z.infer<typeof insertRoomSchema>;
 export type Participant = typeof participants.$inferSelect;
