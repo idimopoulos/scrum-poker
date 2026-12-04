@@ -7,7 +7,9 @@ A collaborative Scrum poker web application for agile teams to estimate story po
 - **Real-time Collaboration**: Live voting synchronization using WebSockets
 - **Customizable Voting Systems**: Fibonacci, T-shirt sizes, or custom values
 - **Dual Voting Mode**: Estimate both story points and time simultaneously
-- **Administrator Controls**: Room creators have exclusive access to reveal votes and manage rounds
+- **Room Owner Controls**: The room owner (its creator at first) reveals votes, manages rounds and removes participants — enforced on the server
+- **Observers**: Anyone can switch between Voter and Observer during the session; observers don't vote and don't count towards progress, statistics or auto-reveal
+- **Ownership Transfer**: The owner can change anyone's role (their own included) and hand the room to another participant, after a confirmation
 - **No Login Required**: Simple name-based participation
 - **Voting Statistics**: Real-time progress tracking with average, min, and max calculations
 - **Voting History**: Complete session history with detailed statistics

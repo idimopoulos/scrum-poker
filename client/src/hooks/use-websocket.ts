@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { WebSocketClient } from '@/lib/websocket';
-import type { Room, Participant, Vote, VotingHistory } from '@shared/schema';
+import type { Room, Participant, ParticipantRole, Vote, VotingHistory } from '@shared/schema';
 
 interface RoomState {
   room: Room | null;
@@ -178,6 +178,25 @@ export function useWebSocket(
     }
   };
 
+  // Role changes and ownership transfer need the live connection (the server checks who may do what).
+  const setRole = (targetParticipantId: string, role: ParticipantRole) => {
+    if (!roomId || !wsRef.current || !isConnected) return false;
+    wsRef.current.send({
+      type: 'set_role',
+      payload: { roomId, participantId: targetParticipantId, role }
+    });
+    return true;
+  };
+
+  const transferOwnership = (targetParticipantId: string) => {
+    if (!roomId || !wsRef.current || !isConnected) return false;
+    wsRef.current.send({
+      type: 'transfer_ownership',
+      payload: { roomId, participantId: targetParticipantId }
+    });
+    return true;
+  };
+
   return {
     isConnected,
     usePolling,
@@ -185,6 +204,8 @@ export function useWebSocket(
     sendVote,
     revealVotes,
     nextRound,
+    setRole,
+    transferOwnership,
     ws: wsRef.current
   } as const;
 }

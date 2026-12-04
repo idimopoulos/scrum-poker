@@ -1,18 +1,28 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
-import type { Room, Vote, VotingHistory, Participant } from "@shared/schema";
+import type { Room, Vote, VotingHistory, Participant, ParticipantRole } from "@shared/schema";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Share, Settings, Eye, ArrowRight } from "lucide-react";
+import { Share, Eye, ArrowRight, Vote as VoteIcon } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { Label } from "@/components/ui/label";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import VotingCards from "@/components/voting-cards";
 import ParticipantsPanel from "@/components/participants-panel";
 import StatsPanel from "@/components/stats-panel";
@@ -32,6 +42,7 @@ export default function Room() {
   const [autoReveal, setAutoReveal] = useState(false);
   const [nextRoundDescription, setNextRoundDescription] = useState("");
   const [clearDescriptionOnNextRound, setClearDescriptionOnNextRound] = useState(true);
+  const [transferTarget, setTransferTarget] = useState<Participant | null>(null);
 
   const { data: roomData, isLoading, error } = useQuery<{
     room: Room;
@@ -50,7 +61,7 @@ export default function Room() {
     // Show toast notification
     toast({
       title: "Removed from Room",
-      description: "You have been removed from the room by the room creator.",
+      description: "You have been removed from the room by the room owner.",
       variant: "destructive",
     });
     
@@ -69,11 +80,25 @@ export default function Room() {
     setLocation('/');
   };
 
-  const { isConnected, usePolling, roomState, sendVote, revealVotes, nextRound, ws } = useWebSocket(
+  const { isConnected, usePolling, roomState, sendVote, revealVotes, nextRound, setRole, transferOwnership, ws } = useWebSocket(
     roomId || null,
     participant?.id || null,
     { onKicked: handleKicked }
   );
+
+  // Ownership can move between participants: tell the user when it reaches or leaves them.
+  const liveIsOwner = roomState.participants.find(p => p.id === participant?.id)?.isCreator;
+  const previousIsOwner = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    if (liveIsOwner === undefined) return;
+    if (previousIsOwner.current === false && liveIsOwner) {
+      toast({
+        title: "You are now the room owner",
+        description: "You can reveal cards, start the next round and manage participants.",
+      });
+    }
+    previousIsOwner.current = liveIsOwner;
+  }, [liveIsOwner]);
 
   useEffect(() => {
     if (error) {
@@ -185,7 +210,7 @@ export default function Room() {
   };
 
   const handleKickParticipant = (participantId: string) => {
-    if (ws && participant?.isCreator && room) {
+    if (ws && me?.isCreator && room) {
       ws.send({
         type: 'kick_participant',
         payload: {
@@ -194,6 +219,31 @@ export default function Room() {
         }
       });
     }
+  };
+
+  const notConnected = () => {
+    toast({
+      title: "Not connected",
+      description: "Changing roles needs a live connection. Reload the page and try again.",
+      variant: "destructive",
+    });
+  };
+
+  const handleSetRole = (participantId: string, role: ParticipantRole) => {
+    if (!setRole(participantId, role)) notConnected();
+  };
+
+  const handleConfirmTransfer = () => {
+    if (!transferTarget) return;
+    if (transferOwnership(transferTarget.id)) {
+      toast({
+        title: "Ownership transferred",
+        description: `${transferTarget.name} now owns the room.`,
+      });
+    } else {
+      notConnected();
+    }
+    setTransferTarget(null);
   };
 
   const handleAutoRevealChange = async (checked: boolean) => {
@@ -262,25 +312,26 @@ export default function Room() {
     );
   }
 
-  const currentUserVote = votes.find(v => v.participantId === participant.id);
-  const allParticipantsVoted = participants.every(p => {
-    const vote = votes.find(v => v.participantId === p.id);
-    if (!vote) return false;
-    if (room.dualVoting) {
-      return vote.storyPoints && vote.timeEstimate;
-    }
-    return vote.storyPoints;
-  });
+  // The live record (role and ownership change during the session); the stored one until the first update.
+  const me = participants.find(p => p.id === participant.id) ?? participant;
+  const isObserver = me.role === "observer";
 
-  const votingProgress = participants.length > 0 
-    ? Math.round((participants.filter(p => {
-        const vote = votes.find(v => v.participantId === p.id);
+  // Observers don't vote: they count neither in progress nor in the statistics.
+  const voters = participants.filter(p => p.role !== "observer");
+  const voterIds = new Set(voters.map(p => p.id));
+  const countedVotes = votes.filter(v => voterIds.has(v.participantId));
+
+  const currentUserVote = countedVotes.find(v => v.participantId === me.id);
+
+  const votingProgress = voters.length > 0 
+    ? Math.round((voters.filter(p => {
+        const vote = countedVotes.find(v => v.participantId === p.id);
         if (!vote) return false;
         if (room.dualVoting) {
           return vote.storyPoints && vote.timeEstimate;
         }
         return vote.storyPoints;
-      }).length / participants.length) * 100) 
+      }).length / voters.length) * 100) 
     : 0;
 
   return (
@@ -349,7 +400,34 @@ export default function Room() {
                         {room.currentDescription || "Planning session in progress"}
                       </p>
                     </div>
-                    <div className="flex items-center space-x-2 mt-3 sm:mt-0">
+                    <div className="flex flex-col items-start sm:items-end gap-2 mt-3 sm:mt-0">
+                    <div
+                      role="radiogroup"
+                      aria-label="Your role"
+                      className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-sm"
+                    >
+                      {([
+                        { role: "voter" as const, label: "Voter", Icon: VoteIcon },
+                        { role: "observer" as const, label: "Observer", Icon: Eye },
+                      ]).map(({ role, label, Icon }) => (
+                        <button
+                          key={role}
+                          type="button"
+                          role="radio"
+                          aria-checked={me.role === role}
+                          onClick={() => me.role !== role && handleSetRole(me.id, role)}
+                          className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-colors ${
+                            me.role === role
+                              ? "bg-white text-slate-800 shadow-sm"
+                              : "text-slate-500 hover:text-slate-700"
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5" />
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center space-x-2">
                       <span className="text-sm text-slate-500">Voting for:</span>
                       <div className="flex space-x-2">
                         <span className="px-2 py-1 bg-primary/10 text-primary text-xs font-medium rounded-full">
@@ -362,20 +440,39 @@ export default function Room() {
                         )}
                       </div>
                     </div>
+                    </div>
                   </div>
 
-                  {/* Voting Cards */}
-                  <VotingCards
-                    room={room}
-                    currentVote={currentUserVote}
-                    onVote={handleVote}
-                    isRevealed={room.isRevealed}
-                  />
+                  {/* Voting Cards — observers watch instead */}
+                  {isObserver ? (
+                    <div className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4">
+                      <div className="flex items-start gap-3">
+                        <Eye className="h-5 w-5 text-slate-500 mt-0.5 shrink-0" />
+                        <div>
+                          <p className="font-medium text-slate-700">You're observing this session</p>
+                          <p className="text-sm text-slate-500">
+                            You don't vote, and you don't count towards the progress, the statistics or auto-reveal.
+                          </p>
+                        </div>
+                      </div>
+                      <Button variant="outline" size="sm" onClick={() => handleSetRole(me.id, "voter")}>
+                        <VoteIcon className="h-4 w-4 mr-2" />
+                        Vote again
+                      </Button>
+                    </div>
+                  ) : (
+                    <VotingCards
+                      room={room}
+                      currentVote={currentUserVote}
+                      onVote={handleVote}
+                      isRevealed={room.isRevealed}
+                    />
+                  )}
 
                   {/* Action Buttons */}
                   <div className="pt-4 border-t border-slate-200 space-y-4">
-                    {/* Admin Controls - Only for room creator */}
-                    {participant?.isCreator && (
+                    {/* Owner controls */}
+                    {me.isCreator && (
                       <div className="flex flex-col space-y-3">
                         <div className="flex items-center space-x-4">
                           <Button onClick={handleRevealVotes} disabled={room.isRevealed}>
@@ -436,12 +533,14 @@ export default function Room() {
               {/* Participants Panel */}
               <ParticipantsPanel
                 participants={participants}
-                votes={votes}
+                votes={countedVotes}
                 dualVoting={room.dualVoting}
                 isRevealed={room.isRevealed}
                 votingProgress={votingProgress}
-                currentParticipant={participant}
+                currentParticipant={me}
                 onKickParticipant={handleKickParticipant}
+                onSetRole={handleSetRole}
+                onTransferOwnership={setTransferTarget}
               />
             </div>
 
@@ -449,11 +548,11 @@ export default function Room() {
             <div className="lg:col-span-1">
               <StatsPanel
                 room={room}
-                votes={votes}
+                votes={countedVotes}
                 history={[]}
                 participants={participants}
                 votingProgress={votingProgress}
-                currentParticipant={participant}
+                currentParticipant={me}
               />
             </div>
           </div>
@@ -561,6 +660,23 @@ export default function Room() {
           </div>
         </main>
       </div>
+
+      <AlertDialog open={!!transferTarget} onOpenChange={(open) => !open && setTransferTarget(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Transfer ownership to {transferTarget?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {transferTarget?.name} will run the room from now on: revealing cards, starting the next round,
+              auto-reveal, changing roles and removing participants. You stay in the room as a regular
+              participant and can only get ownership back if {transferTarget?.name} transfers it to you.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={handleConfirmTransfer}>Transfer ownership</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <ShareModal
         isOpen={showShareModal}

@@ -124,12 +124,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Participant not found (server restart or removed), continue to create new one
       }
 
-      // Create new participant
+      // Create new participant. A room has one owner: once someone owns it (ownership can be transferred),
+      // a join that asks to be the creator joins as a regular participant.
+      const roomParticipants = await storage.getParticipantsByRoom(req.params.id);
       const participantData = {
         id: `participant-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
         name: req.body.name || "Anonymous",
         roomId: req.params.id,
-        isCreator: req.body.isCreator || false
+        isCreator: !!req.body.isCreator && !roomParticipants.some(p => p.isCreator)
       };
 
       const validatedParticipant = insertParticipantSchema.parse(participantData);
@@ -176,6 +178,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const room = await storage.getRoom(req.params.id);
       if (!room) {
         return res.status(404).json({ message: "Room not found" });
+      }
+
+      const voter = await storage.getParticipant(req.body.participantId);
+      if (!voter || voter.roomId !== req.params.id || voter.role === "observer") {
+        return res.status(403).json({ message: "Only voters in this room can vote" });
       }
 
       const voteData = {
