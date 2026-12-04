@@ -1,14 +1,20 @@
 import { WebSocketServer } from 'ws';
 import type { Server } from 'http';
 import { storage } from './storage';
-import type { 
-  WebSocketMessage, 
-  JoinRoomMessage, 
-  VoteMessage, 
-  RevealVotesMessage, 
+import { PARTICIPANT_ROLES } from '@shared/schema';
+import type {
+  Room,
+  Participant,
+  Vote,
+  WebSocketMessage,
+  JoinRoomMessage,
+  VoteMessage,
+  RevealVotesMessage,
   NextRoundMessage,
   KickParticipantMessage,
-  RoomUpdateMessage 
+  SetRoleMessage,
+  TransferOwnershipMessage,
+  RoomUpdateMessage
 } from '@shared/schema';
 
 interface ClientConnection {
@@ -21,7 +27,7 @@ const clients = new Map<string, ClientConnection>();
 const roomClients = new Map<string, Set<string>>();
 
 export function setupWebSocket(server: Server) {
-  const wss = new WebSocketServer({ 
+  const wss = new WebSocketServer({
     server,
     path: '/ws'
   });
@@ -70,25 +76,111 @@ async function handleMessage(clientId: string, message: WebSocketMessage) {
     case 'join_room':
       await handleJoinRoom(clientId, message as JoinRoomMessage);
       break;
-    
+
     case 'vote':
       await handleVote(clientId, message as VoteMessage);
       break;
-    
+
     case 'reveal_votes':
       await handleRevealVotes(clientId, message as RevealVotesMessage);
       break;
-    
+
     case 'next_round':
       await handleNextRound(clientId, message as NextRoundMessage);
       break;
-    
+
     case 'kick_participant':
       await handleKickParticipant(clientId, message as KickParticipantMessage);
       break;
-    
+
+    case 'set_role':
+      await handleSetRole(clientId, message as SetRoleMessage);
+      break;
+
+    case 'transfer_ownership':
+      await handleTransferOwnership(clientId, message as TransferOwnershipMessage);
+      break;
+
     default:
       console.warn(`Unknown message type: ${message.type}`);
+  }
+}
+
+/** The participant behind this connection, if it has joined `roomId`. */
+async function getSender(clientId: string, roomId: string): Promise<Participant | undefined> {
+  const client = clients.get(clientId);
+  if (!client || client.roomId !== roomId || !client.participantId) return undefined;
+  const participant = await storage.getParticipant(client.participantId);
+  return participant && participant.roomId === roomId ? participant : undefined;
+}
+
+/** The sender, only if they own the room. */
+async function getOwner(clientId: string, roomId: string): Promise<Participant | undefined> {
+  const sender = await getSender(clientId, roomId);
+  return sender?.isCreator ? sender : undefined;
+}
+
+function hasCompleteVote(room: Room, vote: Vote | undefined): boolean {
+  if (!vote) return false;
+  const hasStoryPoints = vote.storyPoints !== null && vote.storyPoints !== undefined;
+  const hasTime = vote.timeEstimate !== null && vote.timeEstimate !== undefined;
+  return room.dualVoting ? hasStoryPoints && hasTime : hasStoryPoints;
+}
+
+/** Votes of the current round that count: cast by participants who are still in the room as voters. */
+async function getCountedVotes(room: Room): Promise<{ voters: Participant[]; votes: Vote[] }> {
+  const participants = await storage.getParticipantsByRoom(room.id);
+  const voters = participants.filter(p => p.role !== 'observer');
+  const voterIds = new Set(voters.map(p => p.id));
+  const votes = (await storage.getVotesByRoomAndRound(room.id, room.currentRound))
+    .filter(v => voterIds.has(v.participantId));
+  return { voters, votes };
+}
+
+/** Save the round's statistics once (reveal and next round both call this). */
+async function recordHistory(room: Room, votes: Vote[]) {
+  if (votes.length === 0) return;
+  const existingHistory = await storage.getVotingHistoryByRoom(room.id);
+  if (existingHistory.some(h => h.round === room.currentRound)) return;
+
+  const storyPointVotes = votes.filter(v => v.storyPoints).map(v => v.storyPoints!);
+  const timeVotes = votes.filter(v => v.timeEstimate).map(v => v.timeEstimate!);
+
+  await storage.createVotingHistory({
+    roomId: room.id,
+    round: room.currentRound,
+    description: room.currentDescription || `Round ${room.currentRound}`,
+    storyPointsConsensus: storyPointVotes.length > 0 ? getMostCommon(storyPointVotes) : null,
+    timeEstimateConsensus: timeVotes.length > 0 ? getMostCommon(timeVotes) : null,
+    storyPointsAvg: storyPointVotes.length > 0 ? calculateAverage(storyPointVotes) : null,
+    storyPointsMin: storyPointVotes.length > 0 ? Math.min(...storyPointVotes.map(parseVoteValue)).toString() : null,
+    storyPointsMax: storyPointVotes.length > 0 ? Math.max(...storyPointVotes.map(parseVoteValue)).toString() : null,
+    timeEstimateAvg: timeVotes.length > 0 ? calculateAverage(timeVotes) : null,
+    timeEstimateMin: timeVotes.length > 0 ? Math.min(...timeVotes.map(parseVoteValue)).toString() : null,
+    timeEstimateMax: timeVotes.length > 0 ? Math.max(...timeVotes.map(parseVoteValue)).toString() : null,
+  });
+  console.log(`Voting history saved for room ${room.id}, round ${room.currentRound}`);
+}
+
+async function reveal(room: Room) {
+  await storage.updateRoom(room.id, { isRevealed: true });
+  const { votes } = await getCountedVotes(room);
+  await recordHistory(room, votes);
+}
+
+/**
+ * With auto-reveal on, reveal as soon as every voter has voted. Runs after a vote and after anything that changes
+ * who counts (a voter becoming an observer, a voter being removed).
+ */
+async function maybeAutoReveal(roomId: string) {
+  const room = await storage.getRoom(roomId);
+  if (!room || !room.autoReveal || room.isRevealed) return;
+
+  const { voters, votes } = await getCountedVotes(room);
+  if (voters.length === 0) return;
+  const allVoted = voters.every(p => hasCompleteVote(room, votes.find(v => v.participantId === p.id)));
+  if (allVoted) {
+    await reveal(room);
   }
 }
 
@@ -100,7 +192,7 @@ async function handleJoinRoom(clientId: string, message: JoinRoomMessage) {
   // Verify room and participant exist
   const room = await storage.getRoom(roomId);
   const participant = await storage.getParticipant(participantId);
-  
+
   if (!room || !participant) {
     client.ws.send(JSON.stringify({
       type: 'error',
@@ -121,14 +213,14 @@ async function handleJoinRoom(clientId: string, message: JoinRoomMessage) {
 
   // Send current room state to new client
   await broadcastRoomUpdate(roomId);
-  
+
   console.log(`Client ${clientId} joined room ${roomId} as ${participant.name}`);
 }
 
 async function handleVote(clientId: string, message: VoteMessage) {
   const { roomId, participantId, storyPoints, timeEstimate } = message.payload;
-  const client = clients.get(clientId);
-  if (!client || client.roomId !== roomId || client.participantId !== participantId) {
+  const sender = await getSender(clientId, roomId);
+  if (!sender || sender.id !== participantId || sender.role === 'observer') {
     return;
   }
 
@@ -144,125 +236,32 @@ async function handleVote(clientId: string, message: VoteMessage) {
     timeEstimate
   });
 
-  // Check if auto-reveal should trigger
-  if (room.autoReveal) {
-    const participants = await storage.getParticipantsByRoom(roomId);
-    const votes = await storage.getVotesByRoomAndRound(roomId, room.currentRound);
-    
-    // Check if all participants have voted for both story points and time (if dual voting)
-    const allVoted = participants.every((participant: any) => {
-      const vote = votes.find((v: any) => v.participantId === participant.id);
-      if (!vote) return false;
-      
-      if (room.dualVoting) {
-        return vote.storyPoints !== null && vote.storyPoints !== undefined &&
-               vote.timeEstimate !== null && vote.timeEstimate !== undefined;
-      } else {
-        return vote.storyPoints !== null && vote.storyPoints !== undefined;
-      }
-    });
-
-    if (allVoted && !room.isRevealed) {
-      await storage.updateRoom(roomId, { isRevealed: true });
-      
-      // Save voting history when auto-revealing
-      const existingHistory = await storage.getVotingHistoryByRoom(roomId);
-      const roundExists = existingHistory.some(h => h.round === room.currentRound);
-      
-      if (!roundExists) {
-        const storyPointVotes = votes.filter((v: any) => v.storyPoints).map((v: any) => v.storyPoints!);
-        const timeVotes = votes.filter((v: any) => v.timeEstimate).map((v: any) => v.timeEstimate!);
-
-        const historyEntry = await storage.createVotingHistory({
-          roomId,
-          round: room.currentRound,
-          description: room.currentDescription || `Round ${room.currentRound}`,
-          storyPointsConsensus: storyPointVotes.length > 0 ? getMostCommon(storyPointVotes) : null,
-          timeEstimateConsensus: timeVotes.length > 0 ? getMostCommon(timeVotes) : null,
-          storyPointsAvg: storyPointVotes.length > 0 ? calculateAverage(storyPointVotes) : null,
-          storyPointsMin: storyPointVotes.length > 0 ? Math.min(...storyPointVotes.map(parseVoteValue)).toString() : null,
-          storyPointsMax: storyPointVotes.length > 0 ? Math.max(...storyPointVotes.map(parseVoteValue)).toString() : null,
-          timeEstimateAvg: timeVotes.length > 0 ? calculateAverage(timeVotes) : null,
-          timeEstimateMin: timeVotes.length > 0 ? Math.min(...timeVotes.map(parseVoteValue)).toString() : null,
-          timeEstimateMax: timeVotes.length > 0 ? Math.max(...timeVotes.map(parseVoteValue)).toString() : null,
-        });
-        console.log(`Voting history saved for room ${roomId}, round ${room.currentRound}:`, historyEntry);
-      }
-    }
-  }
-
+  await maybeAutoReveal(roomId);
   await broadcastRoomUpdate(roomId);
 }
 
 async function handleRevealVotes(clientId: string, message: RevealVotesMessage) {
   const { roomId } = message.payload;
-  const client = clients.get(clientId);
-  if (!client || client.roomId !== roomId) return;
+  if (!await getOwner(clientId, roomId)) return;
 
   const room = await storage.getRoom(roomId);
   if (!room) return;
 
-  // Update room to revealed state
-  await storage.updateRoom(roomId, { isRevealed: true });
-
-  // Save voting history immediately when votes are revealed
-  const votes = await storage.getVotesByRoomAndRound(roomId, room.currentRound);
-  if (votes.length > 0) {
-    // Check if history for this round already exists
-    const existingHistory = await storage.getVotingHistoryByRoom(roomId);
-    const roundExists = existingHistory.some(h => h.round === room.currentRound);
-    
-    if (!roundExists) {
-      const storyPointVotes = votes.filter((v: any) => v.storyPoints).map((v: any) => v.storyPoints!);
-      const timeVotes = votes.filter((v: any) => v.timeEstimate).map((v: any) => v.timeEstimate!);
-
-      const historyEntry = await storage.createVotingHistory({
-        roomId,
-        round: room.currentRound,
-        description: room.currentDescription || `Round ${room.currentRound}`,
-        storyPointsConsensus: storyPointVotes.length > 0 ? getMostCommon(storyPointVotes) : null,
-        timeEstimateConsensus: timeVotes.length > 0 ? getMostCommon(timeVotes) : null,
-        storyPointsAvg: storyPointVotes.length > 0 ? calculateAverage(storyPointVotes) : null,
-        storyPointsMin: storyPointVotes.length > 0 ? Math.min(...storyPointVotes.map(parseVoteValue)).toString() : null,
-        storyPointsMax: storyPointVotes.length > 0 ? Math.max(...storyPointVotes.map(parseVoteValue)).toString() : null,
-        timeEstimateAvg: timeVotes.length > 0 ? calculateAverage(timeVotes) : null,
-        timeEstimateMin: timeVotes.length > 0 ? Math.min(...timeVotes.map(parseVoteValue)).toString() : null,
-        timeEstimateMax: timeVotes.length > 0 ? Math.max(...timeVotes.map(parseVoteValue)).toString() : null,
-      });
-      console.log(`Manual reveal - Voting history saved for room ${roomId}, round ${room.currentRound}:`, historyEntry);
-    }
-  }
-
+  await reveal(room);
   await broadcastRoomUpdate(roomId);
 }
 
 async function handleNextRound(clientId: string, message: NextRoundMessage) {
   const { roomId, description } = message.payload;
-  const client = clients.get(clientId);
-  if (!client || client.roomId !== roomId) return;
+  if (!await getOwner(clientId, roomId)) return;
 
   const room = await storage.getRoom(roomId);
   if (!room) return;
 
-  // Save current round to history if votes exist and revealed
-  const votes = await storage.getVotesByRoomAndRound(roomId, room.currentRound);
-  if (votes.length > 0 && room.isRevealed) {
-    const storyPointVotes = votes.filter((v: any) => v.storyPoints).map((v: any) => v.storyPoints!);
-    const timeVotes = votes.filter((v: any) => v.timeEstimate).map((v: any) => v.timeEstimate!);
-
-    await storage.createVotingHistory({
-      roomId,
-      round: room.currentRound,
-      description: room.currentDescription || "",
-      storyPointsConsensus: storyPointVotes.length > 0 ? getMostCommon(storyPointVotes) : null,
-      timeEstimateConsensus: timeVotes.length > 0 ? getMostCommon(timeVotes) : null,
-      storyPointsAvg: storyPointVotes.length > 0 ? calculateAverage(storyPointVotes) : null,
-      storyPointsMin: storyPointVotes.length > 0 ? Math.min(...storyPointVotes.map(parseVoteValue)).toString() : null,
-      storyPointsMax: storyPointVotes.length > 0 ? Math.max(...storyPointVotes.map(parseVoteValue)).toString() : null,
-      timeEstimateAvg: timeVotes.length > 0 ? calculateAverage(timeVotes) : null,
-      timeEstimateMin: timeVotes.length > 0 ? Math.min(...timeVotes.map(parseVoteValue)).toString() : null,
-      timeEstimateMax: timeVotes.length > 0 ? Math.max(...timeVotes.map(parseVoteValue)).toString() : null,
-    });
+  // Save current round to history if it was revealed (no-op if the reveal already saved it)
+  if (room.isRevealed) {
+    const { votes } = await getCountedVotes(room);
+    await recordHistory(room, votes);
   }
 
   // Move to next round
@@ -277,18 +276,10 @@ async function handleNextRound(clientId: string, message: NextRoundMessage) {
 
 async function handleKickParticipant(clientId: string, message: KickParticipantMessage) {
   const { roomId, participantId } = message.payload;
-  const client = clients.get(clientId);
-  if (!client || client.roomId !== roomId) return;
-
-  const room = await storage.getRoom(roomId);
-  if (!room) return;
-
-  // Only room creator can kick participants
-  const creatorParticipant = await storage.getParticipant(client.participantId!);
-  if (!creatorParticipant?.isCreator) return;
+  if (!await getOwner(clientId, roomId)) return;
 
   const participantToKick = await storage.getParticipant(participantId);
-  if (!participantToKick || participantToKick.isCreator) return;
+  if (!participantToKick || participantToKick.roomId !== roomId || participantToKick.isCreator) return;
 
   console.log(`Kicking participant ${participantToKick.name} from room ${roomId}`);
 
@@ -298,11 +289,53 @@ async function handleKickParticipant(clientId: string, message: KickParticipantM
   // Find and disconnect the kicked participant's WebSocket connection
   for (const [kickClientId, kickClient] of Array.from(clients.entries())) {
     if (kickClient.participantId === participantId) {
-      kickClient.ws.close(1000, 'Kicked by room creator');
+      kickClient.ws.close(1000, 'Kicked by room owner');
       clients.delete(kickClientId);
-      break;
+      roomClients.get(roomId)?.delete(kickClientId);
     }
   }
+
+  await maybeAutoReveal(roomId);
+  await broadcastRoomUpdate(roomId);
+}
+
+async function handleSetRole(clientId: string, message: SetRoleMessage) {
+  const { roomId, participantId, role } = message.payload;
+  if (!PARTICIPANT_ROLES.includes(role)) return;
+
+  const sender = await getSender(clientId, roomId);
+  if (!sender) return;
+  // Anyone may change their own role; only the owner may change someone else's.
+  if (sender.id !== participantId && !sender.isCreator) return;
+
+  const target = await storage.getParticipant(participantId);
+  if (!target || target.roomId !== roomId || target.role === role) return;
+
+  const room = await storage.getRoom(roomId);
+  if (!room) return;
+
+  await storage.updateParticipant(participantId, { role });
+  // An observer has no say in this round: drop a vote that wasn't revealed yet.
+  if (role === 'observer' && !room.isRevealed) {
+    await storage.removeVote(participantId, room.currentRound);
+  }
+  console.log(`${sender.name} set ${target.name}'s role to ${role} in room ${roomId}`);
+
+  await maybeAutoReveal(roomId);
+  await broadcastRoomUpdate(roomId);
+}
+
+async function handleTransferOwnership(clientId: string, message: TransferOwnershipMessage) {
+  const { roomId, participantId } = message.payload;
+  const owner = await getOwner(clientId, roomId);
+  if (!owner || owner.id === participantId) return;
+
+  const newOwner = await storage.getParticipant(participantId);
+  if (!newOwner || newOwner.roomId !== roomId) return;
+
+  await storage.updateParticipant(newOwner.id, { isCreator: true });
+  await storage.updateParticipant(owner.id, { isCreator: false });
+  console.log(`${owner.name} transferred ownership of room ${roomId} to ${newOwner.name}`);
 
   await broadcastRoomUpdate(roomId);
 }
@@ -329,7 +362,7 @@ async function broadcastRoomUpdate(roomId: string) {
   if (!roomClientIds) return;
 
   const message = JSON.stringify(updateMessage);
-  
+
   roomClientIds.forEach(clientId => {
     const client = clients.get(clientId);
     if (client && client.ws.readyState === 1) { // WebSocket.OPEN
@@ -349,7 +382,7 @@ function handleDisconnect(clientId: string) {
       }
     }
   }
-  
+
   clients.delete(clientId);
   console.log(`Client ${clientId} disconnected`);
 }
@@ -363,7 +396,7 @@ function getMostCommon(votes: string[]): string {
   votes.forEach(vote => {
     counts[vote] = (counts[vote] || 0) + 1;
   });
-  
+
   return Object.entries(counts).reduce((a, b) => counts[a[0]] > counts[b[0]] ? a : b)[0];
 }
 
@@ -371,7 +404,7 @@ function parseVoteValue(value: string): number {
   if (value === '?') {
     return 0; // Unknown values
   }
-  
+
   // Handle T-shirt sizes with numeric mapping
   const tshirtMap: Record<string, number> = {
     'XS': 1,
@@ -381,11 +414,11 @@ function parseVoteValue(value: string): number {
     'XL': 5,
     'XXL': 6
   };
-  
+
   if (tshirtMap[value]) {
     return tshirtMap[value];
   }
-  
+
   const parsed = parseFloat(value);
   return isNaN(parsed) ? 0 : parsed;
 }
@@ -393,7 +426,7 @@ function parseVoteValue(value: string): number {
 function calculateAverage(votes: string[]): string {
   const numericVotes = votes.map(parseVoteValue).filter(v => v > 0);
   if (numericVotes.length === 0) return "0";
-  
+
   const avg = numericVotes.reduce((sum, val) => sum + val, 0) / numericVotes.length;
   return avg.toFixed(1);
 }

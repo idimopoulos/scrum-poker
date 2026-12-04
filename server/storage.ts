@@ -22,11 +22,13 @@ export interface IStorage {
   getParticipantsByRoom(roomId: string): Promise<Participant[]>;
   getParticipant(id: string): Promise<Participant | undefined>;
   removeParticipant(id: string): Promise<void>;
+  updateParticipant(id: string, updates: Partial<Participant>): Promise<Participant | undefined>;
   
   // Vote operations
   createOrUpdateVote(vote: InsertVote): Promise<Vote>;
   getVotesByRoomAndRound(roomId: string, round: number): Promise<Vote[]>;
   getVoteByParticipantAndRound(participantId: string, round: number): Promise<Vote | undefined>;
+  removeVote(participantId: string, round: number): Promise<void>;
   
   // Voting history operations
   createVotingHistory(history: InsertVotingHistory): Promise<VotingHistory>;
@@ -109,6 +111,7 @@ export class MemStorage implements IStorage {
       roomId: insertParticipant.roomId,
       name: insertParticipant.name,
       isCreator: insertParticipant.isCreator ?? false,
+      role: insertParticipant.role ?? "voter",
       joinedAt: new Date(),
     };
     this.participants.set(id, participant);
@@ -131,6 +134,14 @@ export class MemStorage implements IStorage {
       .map(([id]) => id);
     
     votesToRemove.forEach(voteId => this.votes.delete(voteId));
+  }
+
+  async updateParticipant(id: string, updates: Partial<Participant>): Promise<Participant | undefined> {
+    const participant = this.participants.get(id);
+    if (!participant) return undefined;
+    const updated = { ...participant, ...updates, id };
+    this.participants.set(id, updated);
+    return updated;
   }
 
   // Vote operations
@@ -174,6 +185,14 @@ export class MemStorage implements IStorage {
   async getVoteByParticipantAndRound(participantId: string, round: number): Promise<Vote | undefined> {
     return Array.from(this.votes.values())
       .find(v => v.participantId === participantId && v.round === round);
+  }
+
+  async removeVote(participantId: string, round: number): Promise<void> {
+    for (const [voteId, vote] of Array.from(this.votes.entries())) {
+      if (vote.participantId === participantId && vote.round === round) {
+        this.votes.delete(voteId);
+      }
+    }
   }
 
   // Voting history operations
