@@ -17,6 +17,4 @@ Thumbs.db
 dist
 .cache
 *.log
-.replit
 .upm
-replit.nix

@@ -67,7 +67,7 @@ jobs:
           docker compose build
 
           # Recreate the container with the new image
-          docker compose up -d
+          docker compose up -d --remove-orphans
 
           # Remove only this project's old (dangling) images
           docker image prune -f --filter "label=com.docker.compose.project=scrum"

@@ -17,85 +17,29 @@ A collaborative Scrum poker web application for agile teams to estimate story po
 
 ## Quick Start
 
-### Using Docker Compose (Recommended)
-
-1. Clone the repository
-2. Run the application:
-   ```bash
-   docker-compose up -d
-   ```
-3. Open your browser to `http://localhost:5001`
-
-### Manual Installation
-
-1. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-2. Start development server:
-   ```bash
-   npm run dev
-   ```
-
-3. Open your browser to `http://localhost:5000`
-
-## Production Deployment
-
-### Simple Docker Deployment
-
 ```bash
-# Build and run
-docker-compose up --build -d
-
-# View logs
-docker-compose logs -f
-
-# Stop
-docker-compose down
+npm install
+npm run dev        # http://localhost:5000
 ```
 
-### With Nginx Reverse Proxy
+Or with Docker: `docker compose up -d --build` → http://localhost:5001 (bound to 127.0.0.1).
 
-1. **Set up Nginx configuration:**
-```nginx
-server {
-    listen 80;
-    server_name your-domain.com;
+## Production
 
-    # WebSocket support for /ws
-    location /ws {
-        proxy_pass http://localhost:5001;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 86400;
-    }
+Live at **https://scrum.tech.future-spark.eu** (server vmi2541933, `/opt/apps/scrum`). Host nginx terminates TLS and
+hands `*.tech.future-spark.eu` to Traefik, which routes to `127.0.0.1:5001`; websockets on `/ws` pass through. The old
+names `scrum.future-spark.eu` and `scrum.demo.future-spark.eu` redirect there.
 
-    # All other requests
-    location / {
-        proxy_pass http://localhost:5001;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
-```
+**Deploy = publish a GitHub Release** (`vX.Y.Z`). `deploy-direct.yml` type-checks and builds the tag, then on the server
+checks it out and runs `docker compose build && docker compose up -d --remove-orphans`.
 
-2. **Enable SSL with Let's Encrypt:**
-```bash
-sudo certbot --nginx -d your-domain.com
-```
+Rooms are kept **in memory**: a deploy or restart ends every open room. There is no database and no sign-in, on
+purpose; keep it that way unless persistent history becomes a real need.
 
 ## Environment Variables
 
-- `NODE_ENV`: Set to `production` for production deployment
-- `PORT`: Server port (default: 5000)
+- `NODE_ENV`: `production` in the container
+- `PORT`: server port (default 5000)
 
 ## How to Use
 
@@ -103,7 +47,7 @@ sudo certbot --nginx -d your-domain.com
 2. **Share Room Code**: Invite team members using the generated room ID
 3. **Join as Participants**: Team members enter their names to join
 4. **Vote on Stories**: Select story points and/or time estimates
-5. **Reveal Results**: Administrator reveals votes to see team consensus
+5. **Reveal Results**: The room owner reveals votes to see team consensus
 6. **Track Progress**: View real-time statistics and voting history
 
 ## Technology Stack
