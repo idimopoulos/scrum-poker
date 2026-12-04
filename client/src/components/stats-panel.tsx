@@ -105,6 +105,11 @@ export default function StatsPanel({
             <span className="text-xs text-slate-600">Participants</span>
             <span className="text-sm font-medium text-slate-800">
               {participants.length}
+              {participants.some(p => p.role === "observer") && (
+                <span className="font-normal text-slate-500">
+                  {" "}({participants.filter(p => p.role === "observer").length} observing)
+                </span>
+              )}
             </span>
           </div>
           <div className="flex justify-between items-center">

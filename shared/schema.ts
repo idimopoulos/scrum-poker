@@ -42,11 +42,16 @@ export const rooms = pgTable("rooms", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
+// Voters vote; observers watch and don't count towards progress, stats or auto-reveal.
+export const PARTICIPANT_ROLES = ["voter", "observer"] as const;
+export type ParticipantRole = typeof PARTICIPANT_ROLES[number];
+
 export const participants = pgTable("participants", {
   id: text("id").primaryKey(),
   roomId: text("room_id").notNull().references(() => rooms.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
-  isCreator: boolean("is_creator").notNull().default(false),
+  isCreator: boolean("is_creator").notNull().default(false), // the room owner (transferable)
+  role: text("role").$type<ParticipantRole>().notNull().default("voter"),
   joinedAt: timestamp("joined_at").defaultNow().notNull(),
 });
 
@@ -84,6 +89,8 @@ export const insertRoomSchema = createInsertSchema(rooms).omit({
 
 export const insertParticipantSchema = createInsertSchema(participants).omit({
   joinedAt: true,
+}).extend({
+  role: z.enum(PARTICIPANT_ROLES).optional(),
 });
 
 export const insertVoteSchema = createInsertSchema(votes).omit({
@@ -148,6 +155,25 @@ export interface NextRoundMessage extends WebSocketMessage {
 
 export interface KickParticipantMessage extends WebSocketMessage {
   type: 'kick_participant';
+  payload: {
+    roomId: string;
+    participantId: string;
+  };
+}
+
+// Anyone may change their own role; the room owner may change anyone's.
+export interface SetRoleMessage extends WebSocketMessage {
+  type: 'set_role';
+  payload: {
+    roomId: string;
+    participantId: string;
+    role: ParticipantRole;
+  };
+}
+
+// Owner only: hand the room (reveal, next round, kick, roles) to another participant.
+export interface TransferOwnershipMessage extends WebSocketMessage {
+  type: 'transfer_ownership';
   payload: {
     roomId: string;
     participantId: string;

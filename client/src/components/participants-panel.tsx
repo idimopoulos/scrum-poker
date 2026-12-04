@@ -1,8 +1,16 @@
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Check, Clock, X } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Check, Clock, Crown, Eye, MoreVertical, UserMinus, Vote as VoteIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { Participant, Vote } from "@shared/schema";
+import type { Participant, ParticipantRole, Vote } from "@shared/schema";
 
 // Voting Statistics Component
 interface VotingStatisticsProps {
@@ -162,6 +170,8 @@ interface ParticipantsPanelProps {
   votingProgress: number;
   currentParticipant: Participant | null;
   onKickParticipant?: (participantId: string) => void;
+  onSetRole?: (participantId: string, role: ParticipantRole) => void;
+  onTransferOwnership?: (participant: Participant) => void;
 }
 
 export default function ParticipantsPanel({ 
@@ -171,8 +181,11 @@ export default function ParticipantsPanel({
   isRevealed, 
   votingProgress,
   currentParticipant,
-  onKickParticipant
+  onKickParticipant,
+  onSetRole,
+  onTransferOwnership
 }: ParticipantsPanelProps) {
+  const isOwner = !!currentParticipant?.isCreator;
   const getParticipantInitials = (name: string) => {
     return name
       .split(' ')
@@ -209,28 +222,53 @@ export default function ParticipantsPanel({
             const vote = getParticipantVote(participant.id);
             const hasStoryPointVote = vote?.storyPoints !== null && vote?.storyPoints !== undefined;
             const hasTimeVote = vote?.timeEstimate !== null && vote?.timeEstimate !== undefined;
+            const isObserver = participant.role === "observer";
+            const isSelf = participant.id === currentParticipant?.id;
+            // The owner manages everyone (themselves included); others can only switch their own role.
+            const showMenu = !!onSetRole && (isOwner || isSelf);
             
             return (
-              <div key={participant.id} className="relative flex items-center justify-between p-3 bg-slate-50 rounded-lg">
+              <div
+                key={participant.id}
+                className={cn(
+                  "relative flex items-center justify-between p-3 rounded-lg",
+                  isObserver ? "bg-white border border-dashed border-slate-200" : "bg-slate-50"
+                )}
+              >
                 <div className="flex items-center space-x-3">
                   <div className={cn(
                     "w-8 h-8 rounded-full flex items-center justify-center",
-                    getParticipantColor(index)
+                    getParticipantColor(index),
+                    isObserver && "opacity-60"
                   )}>
                     <span className="text-white text-sm font-medium">
                       {getParticipantInitials(participant.name)}
                     </span>
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <span className="font-medium text-slate-700">{participant.name}</span>
-                    {participant.isCreator && (
-                      <span className="ml-2 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">
-                        Creator
-                      </span>
-                    )}
+                    {isSelf && <span className="ml-1 text-xs text-slate-400">(you)</span>}
+                    <div className="flex flex-wrap gap-1 mt-0.5">
+                      {participant.isCreator && (
+                        <span className="inline-flex items-center gap-1 text-xs bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full">
+                          <Crown className="h-3 w-3" />
+                          Owner
+                        </span>
+                      )}
+                      {isObserver && (
+                        <span className="inline-flex items-center gap-1 text-xs bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">
+                          <Eye className="h-3 w-3" />
+                          Observer
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
                 <div className="flex items-center space-x-2">
+                  {isObserver ? (
+                    <span className="text-xs text-slate-400" title="Observers don't vote">Watching</span>
+                  ) : (
+                  <>
                   {/* Story Points Vote Status */}
                   <div className={cn(
                     "w-6 h-8 rounded flex items-center justify-center",
@@ -264,21 +302,58 @@ export default function ParticipantsPanel({
                       )}
                     </div>
                   )}
+                  </>
+                  )}
+
+                  {showMenu && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 w-8 p-0 text-slate-500"
+                          aria-label={`Actions for ${participant.name}`}
+                        >
+                          <MoreVertical className="h-4 w-4" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuLabel className="text-xs font-normal text-slate-500">
+                          {isSelf ? "You" : participant.name}
+                        </DropdownMenuLabel>
+                        {isObserver ? (
+                          <DropdownMenuItem onSelect={() => onSetRole!(participant.id, "voter")}>
+                            <VoteIcon className="h-4 w-4 mr-2" />
+                            {isSelf ? "Vote again" : "Make voter"}
+                          </DropdownMenuItem>
+                        ) : (
+                          <DropdownMenuItem onSelect={() => onSetRole!(participant.id, "observer")}>
+                            <Eye className="h-4 w-4 mr-2" />
+                            {isSelf ? "Observe only" : "Make observer"}
+                          </DropdownMenuItem>
+                        )}
+                        {isOwner && !isSelf && onTransferOwnership && (
+                          <DropdownMenuItem onSelect={() => onTransferOwnership(participant)}>
+                            <Crown className="h-4 w-4 mr-2" />
+                            Transfer ownership…
+                          </DropdownMenuItem>
+                        )}
+                        {isOwner && !isSelf && !participant.isCreator && onKickParticipant && (
+                          <>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              className="text-red-600 focus:text-red-700"
+                              onSelect={() => onKickParticipant(participant.id)}
+                            >
+                              <UserMinus className="h-4 w-4 mr-2" />
+                              Remove from room
+                            </DropdownMenuItem>
+                          </>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
                 </div>
-                
-                {/* Kick button - only show for room creator and not for themselves */}
-                {currentParticipant?.isCreator && 
-                 !participant.isCreator && 
-                 onKickParticipant && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="absolute -top-1 -right-1 h-6 w-6 p-0 rounded-full bg-red-500 hover:bg-red-600"
-                    onClick={() => onKickParticipant(participant.id)}
-                  >
-                    <X className="h-3 w-3 text-white" />
-                  </Button>
-                )}
               </div>
             );
           })}
